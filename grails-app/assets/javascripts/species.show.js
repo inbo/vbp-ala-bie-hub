@@ -22,6 +22,7 @@ function showSpeciesPage(traitsTabSet) {
   loadGalleries();
   loadExpertDistroMap();
   loadExternalSources();
+  initGenbank();
   loadSpeciesLists();
   loadDataProviders();
   loadIndigenousData();
@@ -781,6 +782,8 @@ function renderPluginTabContent(data, tabMetadata, ecopediaCommonName, ecopediaN
   }
 }
 
+var ecopediaRequests = {};
+
 function initializeEcopediaWidgets($container, commonName, nodeType) {
   $container.find(".ecopedia-widget").each(function () {
     const $widget = $(this);
@@ -791,14 +794,16 @@ function initializeEcopediaWidgets($container, commonName, nodeType) {
       return;
     }
 
-    const url = `/externalSite/ecopedia?nodeType=${nodeType}&commonName=${encodeURIComponent(commonName)}`;
-    $.ajax({
+    const url = `/externalSite/ecopedia?nodeType=${encodeURIComponent(nodeType)}&commonName=${encodeURIComponent(commonName)}`;
+    // Widgets on one page share the same lookup: send it once
+    ecopediaRequests[url] = ecopediaRequests[url] || $.ajax({
       url: url,
       method: "GET",
       dataType: "json",
-      timeout: 3000,
-
-      success: function (json) {
+      timeout: 5000
+    });
+    ecopediaRequests[url].then(
+      function (json) {
         const species = Array.isArray(json.data)
             ? json.data[0]
             : json.data;
@@ -889,17 +894,17 @@ function initializeEcopediaWidgets($container, commonName, nodeType) {
         });
       },
 
-      error: function (xhr, textStatus, errorThrown) {
+      function (xhr, textStatus, errorThrown) {
         // intentionally silent
         console.error("Ecopedia external site AJAX failed", {
           status: xhr.status,
           textStatus,
           errorThrown,
           responseText: xhr.responseText,
-          url: this.url
+          url: url
         });
       }
-    });
+    );
   });
 }
 
@@ -1023,6 +1028,51 @@ function showWikipediaData(data, testPage, targetName) {
   });
 }
 
+// GenBank is queried only when the Sequences tab is opened: NCBI rate limits us, and most visitors never look.
+var genbankLoaded = false;
+
+function initGenbank() {
+  if (!SHOW_CONF.genbankUrl || !$("#sequences").length) {
+    return;
+  }
+  $('a[data-toggle="tab"][href="#sequences"]').on("shown.bs.tab", loadGenbank);
+  if ($("#sequences").hasClass("active")) {
+    loadGenbank();
+  }
+}
+
+function loadGenbank() {
+  if (genbankLoaded) {
+    return;
+  }
+  genbankLoaded = true;
+  $.ajax({ url: SHOW_CONF.genbankUrl }).done(function(data) {
+    if (data.total) {
+      $(".genbankResultCount").html(
+        '<a href="' +
+        data.resultsUrl +
+        '">View all results - ' +
+        data.total +
+        "</a>",
+      );
+      if (data.results) {
+        $.each(data.results, function(idx, result) {
+          var $genbank = $("#genbankTemplate").clone();
+          $genbank.removeClass("hide");
+          $genbank.find(".externalLink").attr("href", result.link);
+          $genbank.find(".externalLink").html(result.title);
+          $genbank.find(".description").html(result.description);
+          $genbank.find(".furtherDescription").html(result.furtherDescription);
+          $(".genbank-results").append($genbank);
+        });
+      }
+    }
+  }).fail(function() {
+    // Allow another attempt the next time the tab is opened
+    genbankLoaded = false;
+  });
+}
+
 function loadExternalSources() {
   // load Wikipedia content
   if (SHOW_CONF.wikiUrl != "hide") {
@@ -1046,30 +1096,6 @@ function loadExternalSources() {
       showWikipediaData(html, testPage, title);
     });
   }
-
-  //load Genbank content
-  $.ajax({ url: SHOW_CONF.genbankUrl }).done(function(data) {
-    if (data.total) {
-      $(".genbankResultCount").html(
-        '<a href="' +
-        data.resultsUrl +
-        '">View all results - ' +
-        data.total +
-        "</a>",
-      );
-      if (data.results) {
-        $.each(data.results, function(idx, result) {
-          var $genbank = $("#genbankTemplate").clone();
-          $genbank.removeClass("hide");
-          $genbank.find(".externalLink").attr("href", result.link);
-          $genbank.find(".externalLink").html(result.title);
-          $genbank.find(".description").html(result.description);
-          $genbank.find(".furtherDescription").html(result.furtherDescription);
-          $(".genbank-results").append($genbank);
-        });
-      }
-    }
-  });
 
   //load sound content
   $.ajax({ url: SHOW_CONF.soundUrl })

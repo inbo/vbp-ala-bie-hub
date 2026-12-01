@@ -811,4 +811,173 @@ class ExternalSiteServiceSpec extends Specification implements ServiceUnitTest<E
         result.title == 'Allelopathic effect of the invasive Acacia dealbata Link (Fabaceae) on two native plant species in south-central Chile'
     }
 
+    void "test GenBank search identifies itself to NCBI and never exposes the API key"() {
+        given:
+        server.start()
+        grailsApplication.config.literature.genbank.url = server.httpUrl
+        grailsApplication.config.literature.genbank.apiKey = 'secret-key'
+        grailsApplication.config.literature.genbank.tool = 'vbp-bie-hub'
+        service.setConfiguration(grailsApplication.config)
+        server.expectations {
+            get('/entrez/eutils/esearch.fcgi') {
+                query('db', 'nuccore')
+                query('term', '(Bufo bufo[Organism])')
+                query('retstart', '20')
+                query('tool', 'vbp-bie-hub')
+                query('api_key', 'secret-key')
+                called(1)
+                responder {
+                    code(200)
+                    body('{"esearchresult":{"count":"42","idlist":["123"]}}', ContentType.APPLICATION_JSON)
+                }
+            }
+            get('/entrez/eutils/esummary.fcgi') {
+                query('id', '123')
+                query('tool', 'vbp-bie-hub')
+                query('api_key', 'secret-key')
+                called(1)
+                responder {
+                    code(200)
+                    body('{"result":{"123":{"uid":"123","title":"Bufo bufo COI","organism":"Bufo bufo","accessionversion":"AB1.1","slen":650}}}', ContentType.APPLICATION_JSON)
+                }
+            }
+        }
+
+        when:
+        def result = service.searchGenbank(['Bufo bufo'], 2)
+
+        then:
+        server.verify()
+        result.total == 42
+        result.results.size() == 1
+        result.results[0].link == 'https://www.ncbi.nlm.nih.gov/nuccore/123'
+        result.resultsUrl.startsWith('https://www.ncbi.nlm.nih.gov/nuccore/?term=')
+        !result.resultsUrl.contains('secret-key')
+    }
+
+    void "test GenBank 429 throws and pauses further NCBI calls"() {
+        given:
+        server.start()
+        grailsApplication.config.literature.genbank.url = server.httpUrl
+        service.setConfiguration(grailsApplication.config)
+        server.expectations {
+            get('/entrez/eutils/esearch.fcgi') {
+                called(1)
+                responder {
+                    code(429)
+                    header('Retry-After', '60')
+                }
+            }
+        }
+
+        when:
+        service.searchGenbank(['Bufo bufo'], 1)
+
+        then:
+        thrown(UpstreamUnavailableException)
+
+        when:
+        service.searchGenbank(['Bufo calamita'], 1)
+
+        then:
+        thrown(UpstreamUnavailableException)
+        server.verify()
+    }
+
+    void "test Ecopedia rejects node types that are not plain bundle names"() {
+        when:
+        service.searchEcopedia(nodeType, 'Christoffelkruid')
+
+        then:
+        thrown(IllegalArgumentException)
+
+        where:
+        nodeType << [null, '', '../user', 'flora?x=1', 'FLORA']
+    }
+
+    void "test Ecopedia errors throw instead of returning an error body"() {
+        given:
+        server.start()
+        grailsApplication.config.ecopedia.url = server.httpUrl
+        service.setConfiguration(grailsApplication.config)
+        server.expectations {
+            get('/jsonapi/node/flora') {
+                called(1)
+                responder {
+                    code(403)
+                }
+            }
+        }
+
+        when:
+        service.searchEcopedia('flora', 'Christoffelkruid')
+
+        then:
+        thrown(IOException)
+        server.verify()
+    }
+
+    void "test GenBank results are cached and failures are not"() {
+        given:
+        server.start()
+        grailsApplication.config.literature.genbank.url = server.httpUrl
+        service.setConfiguration(grailsApplication.config)
+        // The fields that the @Cacheable transform's GrailsCacheManagerAware trait reads; Spring injects them at runtime
+        service.@org_grails_plugin_cache_GrailsCacheManagerAware__grailsCacheManager = new org.springframework.cache.concurrent.ConcurrentMapCacheManager('genbankCache')
+        service.@org_grails_plugin_cache_GrailsCacheManagerAware__customCacheKeyGenerator = new grails.plugin.cache.CustomCacheKeyGenerator()
+        server.expectations {
+            get('/entrez/eutils/esearch.fcgi') {
+                query('term', '(Bufo bufo[Organism])')
+                called(1)
+                responder {
+                    code(200)
+                    body('{"esearchresult":{"count":"0","idlist":[]}}', ContentType.APPLICATION_JSON)
+                }
+            }
+            get('/entrez/eutils/esearch.fcgi') {
+                query('term', '(Rana temporaria[Organism])')
+                called(2)
+                responder {
+                    code(500)
+                }
+            }
+        }
+
+        when: 'the same search twice'
+        def first = service.searchGenbank(['Bufo bufo'], 1)
+        def second = service.searchGenbank(['Bufo bufo'], 1)
+
+        then:
+        first.total == 0
+        second == first
+
+        when: 'a failing search twice'
+        try { service.searchGenbank(['Rana temporaria'], 1) } catch (IOException ignored) {}
+        service.searchGenbank(['Rana temporaria'], 1)
+
+        then: 'the failure was not cached'
+        thrown(IOException)
+        server.verify()
+    }
+
+    void "test GenBank invalid JSON becomes an IOException"() {
+        given:
+        server.start()
+        grailsApplication.config.literature.genbank.url = server.httpUrl
+        service.setConfiguration(grailsApplication.config)
+        server.expectations {
+            get('/entrez/eutils/esearch.fcgi') {
+                responder {
+                    code(200)
+                    body('<html>maintenance</html>', ContentType.TEXT_HTML)
+                }
+            }
+        }
+
+        when:
+        service.searchGenbank(['Bufo bufo'], 1)
+
+        then:
+        thrown(IOException)
+    }
 }

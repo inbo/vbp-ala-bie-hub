@@ -15,7 +15,6 @@
 
 package au.org.ala.bie
 
-import com.google.common.util.concurrent.RateLimiter
 import grails.converters.JSON
 import groovy.json.JsonSlurper
 import org.jsoup.Jsoup
@@ -29,9 +28,6 @@ import java.nio.charset.StandardCharsets
 class ExternalSiteController {
     def externalSiteService
     def webService
-
-    RateLimiter eolRateLimiter = RateLimiter.create(1.0) // rate max requests per second (Double)
-    RateLimiter genbankRateLimiter = RateLimiter.create(3.0) // rate max requests per second (Double)
 
     def index() {}
 
@@ -49,66 +45,23 @@ class ExternalSiteController {
         render (model as JSON)
     }
 
-    def genbank = {
-        genbankRateLimiter.acquire()
-
-        def searchStrings = params.list("s")
-        def searchParams = searchStrings.collect { "(${it}[Organism])" }.join(" OR ")
-
-        def genbankBase = grailsApplication.config.literature?.genbank?.url ?: "https://eutils.ncbi.nlm.nih.gov"
-
-        def pageSize = 20
-        def page = (params.int('page') ?: 1)
-        def retStart = (page - 1) * pageSize
-
-        def esearchUrl =
-                "${genbankBase}/entrez/eutils/esearch.fcgi" +
-                        "?db=nuccore" +
-                        "&term=${URLEncoder.encode(searchParams, 'UTF-8')}" +
-                        "&retmode=json" +
-                        "&retstart=${retStart}" +
-                        "&retmax=${pageSize}"
-
-        log.debug "NCBI ESEARCH URL = ${esearchUrl}"
-
-        def searchJson = new JsonSlurper().parseText(esearchUrl.toURL().text)
-
-        def ids = searchJson?.esearchresult?.idlist ?: []
-        def totalResults = (searchJson?.esearchresult?.count ?: "0") as int
-
-        def formattedResults = []
-
-        if (ids) {
-
-            def esummaryUrl =
-                    "${genbankBase}/entrez/eutils/esummary.fcgi" +
-                            "?db=nuccore" +
-                            "&retmode=json" +
-                            "&id=${ids.join(',')}"
-
-            def summaryJson = new JsonSlurper().parseText(esummaryUrl.toURL().text)
-
-            ids.each { id ->
-                def doc = summaryJson?.result?.get(id)
-                if (!doc) return
-
-                def link = "https://www.ncbi.nlm.nih.gov/nuccore/${doc.uid}"
-
-                formattedResults << [
-                        link                : link,
-                        title               : doc.title,
-                        description         : doc.organism,
-                        furtherDescription  : "Accession: ${doc.accessionversion} | Length: ${doc.slen}"
-                ]
-            }
+    def genbank() {
+        List<String> names = params.list("s").findAll { it?.trim() }.collect { it.trim() }.unique()
+        int page = Math.min(Math.max(params.int('page') ?: 1, 1), ExternalSiteService.GENBANK_MAX_PAGE)
+        if (!names) {
+            render([total: 0, results: []] as JSON)
+            return
         }
-
-        response.setContentType("application/json")
-        render([
-                total      : totalResults,
-                resultsUrl : esearchUrl,
-                results    : formattedResults
-        ] as JSON)
+        try {
+            def model = externalSiteService.searchGenbank(names, page)
+            cacheFor(86400)
+            render(model as JSON)
+        } catch (UpstreamUnavailableException e) {
+            unavailable(e)
+        } catch (IOException e) {
+            log.warn("GenBank lookup failed for ${names}: ${e.message}")
+            render(status: 502, contentType: 'application/json', text: ([error: 'GenBank lookup failed'] as JSON).toString())
+        }
     }
 
     def bhl() {
@@ -143,14 +96,29 @@ class ExternalSiteController {
     }
 
     def ecopedia() {
-        def nodeType = params.nodeType
-        def commonName = params.commonName
-        def results = externalSiteService.searchEcopedia(nodeType, commonName)
-        render(
-                text: results,
-                contentType: 'application/json',
-                encoding: 'UTF-8'
-        )
+        try {
+            def results = externalSiteService.searchEcopedia(params.nodeType, params.commonName)
+            cacheFor(86400)
+            render(text: results, contentType: 'application/json', encoding: 'UTF-8')
+        } catch (IllegalArgumentException e) {
+            render(status: 400, contentType: 'application/json', text: ([error: e.message] as JSON).toString())
+        } catch (UpstreamUnavailableException e) {
+            unavailable(e)
+        } catch (IOException e) {
+            log.warn("Ecopedia lookup failed for ${params.nodeType}/${params.commonName}: ${e.message}")
+            render(status: 502, contentType: 'application/json', text: ([error: 'Ecopedia lookup failed'] as JSON).toString())
+        }
+    }
+
+    private void cacheFor(int seconds) {
+        response.setHeader('Cache-Control', "public, max-age=${seconds}")
+    }
+
+    private void unavailable(UpstreamUnavailableException e) {
+        log.info("Not calling ${e.service}: ${e.message}")
+        response.setHeader('Retry-After', e.retryAfterSeconds.toString())
+        response.setHeader('Cache-Control', 'no-store')
+        render(status: 503, contentType: 'application/json', text: ([error: "${e.service} is temporarily unavailable"] as JSON).toString())
     }
 
     /**

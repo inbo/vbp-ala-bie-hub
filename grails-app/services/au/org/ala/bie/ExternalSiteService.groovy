@@ -65,6 +65,19 @@ class ExternalSiteService implements GrailsConfigurationAware {
     String ecopediaUsername
     String ecopediaPassword
 
+    String genbankBase
+    String genbankApiKey
+    String genbankTool
+    String genbankEmail
+    /** Shared by all request threads: NCBI allows 3 requests/s per IP without an API key, 10 with one */
+    ThrottledHttpClient genbankClient
+    ThrottledHttpClient ecopediaClient
+
+    static final int GENBANK_PAGE_SIZE = 20
+    static final int GENBANK_MAX_PAGE = 100
+    /** Drupal JSON:API bundle names; this ends up in a URL path sent with our Ecopedia credentials */
+    static final Pattern ECOPEDIA_NODE_TYPE = ~/^[a-z][a-z0-9_]{0,63}$/
+
     def webClientService
 
     @Override
@@ -93,6 +106,18 @@ class ExternalSiteService implements GrailsConfigurationAware {
         // Wikis that title articles by common name (e.g. nl) rank subspecies above the species
         // article in search results; the exact scientific-name page redirects to the right one.
         wikipediaExactPageFirst = config.getProperty("wikipedia.exactPageFirst", Boolean, false)
+
+        String userAgent = config.getProperty("customUserAgent", "ala-bie-hub")
+        genbankBase = config.getProperty("literature.genbank.url", "https://eutils.ncbi.nlm.nih.gov")
+        genbankApiKey = config.getProperty("literature.genbank.apiKey")
+        genbankTool = config.getProperty("literature.genbank.tool", "ala-bie-hub")
+        genbankEmail = config.getProperty("literature.genbank.email")
+        // Keep below NCBI's per-IP limit; several hub instances may share one egress IP.
+        double genbankRate = config.getProperty("literature.genbank.requestsPerSecond", Double, genbankApiKey ? 8.0d : 2.0d)
+        genbankClient = new ThrottledHttpClient("NCBI E-utilities", genbankRate)
+        genbankClient.userAgent = userAgent
+        ecopediaClient = new ThrottledHttpClient("Ecopedia", config.getProperty("ecopedia.requestsPerSecond", Double, 2.0d))
+        ecopediaClient.userAgent = userAgent
     }
 
     /**
@@ -556,15 +581,89 @@ class ExternalSiteService implements GrailsConfigurationAware {
         }
     }
 
-    def searchEcopedia(String nodeType, String commonName){
+    /**
+     * Search GenBank (NCBI nuccore) for sequences of the given organism names.
+     * <p>
+     * Results are cached. A failure throws, so it is never cached: {@link UpstreamUnavailableException}
+     * while NCBI is rate limiting us, {@link IOException} for anything else.
+     *
+     * @param names The organism names, ORed together
+     * @param page The 1-based page of {@link #GENBANK_PAGE_SIZE} results
+     *
+     * @return A map with total, resultsUrl (the NCBI search page) and results
+     */
+    @Cacheable("genbankCache")
+    Map searchGenbank(List<String> names, int page) {
+        String term = names.collect { "(${it}[Organism])" }.join(" OR ")
+        int retStart = (page - 1) * GENBANK_PAGE_SIZE
+        String esearchUrl = "${genbankBase}/entrez/eutils/esearch.fcgi?db=nuccore&retmode=json" +
+                "&term=${URLEncoder.encode(term, 'UTF-8')}&retstart=${retStart}&retmax=${GENBANK_PAGE_SIZE}" +
+                genbankIdentification()
+        def searchJson = parseNcbiJson(genbankClient.get(esearchUrl))
+        if (searchJson?.esearchresult?.ERROR) {
+            throw new IOException("NCBI esearch error: ${searchJson.esearchresult.ERROR}")
+        }
+        List ids = searchJson?.esearchresult?.idlist ?: []
+        int total = (searchJson?.esearchresult?.count ?: "0") as int
+
+        def results = []
+        if (ids) {
+            String esummaryUrl = "${genbankBase}/entrez/eutils/esummary.fcgi?db=nuccore&retmode=json" +
+                    "&id=${ids.join(',')}" + genbankIdentification()
+            def summaryJson = parseNcbiJson(genbankClient.get(esummaryUrl))
+            if (!(summaryJson?.result instanceof Map)) {
+                // Don't cache a page of hits without their summaries
+                throw new IOException("NCBI esummary returned no result block")
+            }
+            ids.each { id ->
+                def doc = summaryJson?.result?.get(id)
+                if (!doc) return
+                results << [
+                        link              : "https://www.ncbi.nlm.nih.gov/nuccore/${doc.uid}",
+                        title             : doc.title,
+                        description       : doc.organism,
+                        furtherDescription: "Accession: ${doc.accessionversion} | Length: ${doc.slen}"
+                ]
+            }
+        }
+        return [
+                total     : total,
+                // The human-readable search page; never the E-utilities URL, which may carry our API key
+                resultsUrl: "https://www.ncbi.nlm.nih.gov/nuccore/?term=${URLEncoder.encode(term, 'UTF-8')}",
+                results   : results
+        ]
+    }
+
+    private static parseNcbiJson(String body) {
+        try {
+            return new JsonSlurper().parseText(body)
+        } catch (groovy.json.JsonException e) {
+            throw new IOException("NCBI returned invalid JSON: ${e.message}", e)
+        }
+    }
+
+    private String genbankIdentification() {
+        String id = "&tool=${URLEncoder.encode(genbankTool, 'UTF-8')}"
+        if (genbankEmail) id += "&email=${URLEncoder.encode(genbankEmail, 'UTF-8')}"
+        if (genbankApiKey) id += "&api_key=${URLEncoder.encode(genbankApiKey, 'UTF-8')}"
+        return id
+    }
+
+    /**
+     * Look up an Ecopedia node by title. Results are cached; failures throw and are not cached.
+     *
+     * @throws IllegalArgumentException for a node type that isn't a plain bundle name
+     * @throws UpstreamUnavailableException while Ecopedia is rate limiting us
+     * @throws IOException for any other failure
+     */
+    @Cacheable("ecopediaCache")
+    String searchEcopedia(String nodeType, String commonName) {
+        if (!nodeType || !ECOPEDIA_NODE_TYPE.matcher(nodeType).matches()) {
+            throw new IllegalArgumentException("Invalid Ecopedia node type")
+        }
         String auth = Base64.encoder.encodeToString("${ecopediaUsername}:${ecopediaPassword}".getBytes(Charset.forName("UTF-8")))
-
-        String encodedCommonName = URLEncoder.encode(commonName, 'UTF-8')
-
-        String url = "${ecopediaUrl}/jsonapi/node/${nodeType}" + "?filter[title]=${encodedCommonName}"
-
-        var authHeader = ["Authorization": "Basic ${auth}"]
-
-        webClientService.get(url, false, authHeader)
+        String encodedCommonName = URLEncoder.encode(commonName ?: '', 'UTF-8')
+        String url = "${ecopediaUrl}/jsonapi/node/${nodeType}?filter[title]=${encodedCommonName}"
+        return ecopediaClient.get(url, ["Authorization": "Basic ${auth}".toString(), "Accept": "application/vnd.api+json"])
     }
 }
