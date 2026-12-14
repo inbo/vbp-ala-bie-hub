@@ -159,7 +159,7 @@ function loadMap() {
       attribution: SHOW_CONF.mapAttribution,
       bgcolor: "0x000000",
       outline: SHOW_CONF.mapOutline,
-      ENV: SHOW_CONF.mapEnvOptions,
+      ENV: themedEnvOptions(SHOW_CONF.mapEnvOptions),
     },
   );
 
@@ -1841,4 +1841,46 @@ function collapseImageGallery(btn) {
 
     $(btn).parents(".image-section").find(".taxon-gallery").slideUp(400);
   }
+}
+
+/**
+ * The ENV options of the occurrence layer with the point colour of var(--bie-hub-point-colour) when a (dynamic)
+ * colour theme sets it on :root, unchanged otherwise or when they have no color option.
+ */
+function themedEnvOptions(envOptions) {
+  var colour = themedHexColour("--bie-hub-point-colour");
+  if (!colour || !envOptions) {
+    return envOptions;
+  }
+  return envOptions.replace(/(^|;)color:[^;]*/, "$1color:" + colour);
+}
+
+/**
+ * The colour of CSS custom property `property` as 6 hex digits without '#' (as the WMS ENV parameter wants it),
+ * or undefined when the property is not set.
+ */
+function themedHexColour(property) {
+  if (
+    typeof document === "undefined" ||
+    !document.body ||
+    !getComputedStyle(document.documentElement).getPropertyValue(property).trim()
+  ) {
+    return undefined;
+  }
+  // resolve any CSS colour syntax to rgb() through a probe element
+  var probe = document.createElement("span");
+  probe.style.display = "none";
+  probe.style.color = "var(" + property + ")";
+  document.body.appendChild(probe);
+  var rgb = getComputedStyle(probe).color.match(/\d+(\.\d+)?/g);
+  document.body.removeChild(probe);
+  if (!rgb || rgb.length < 3) {
+    return undefined;
+  }
+  return rgb
+    .slice(0, 3)
+    .map(function (channel) {
+      return ("0" + Math.round(Number(channel)).toString(16)).slice(-2);
+    })
+    .join("");
 }

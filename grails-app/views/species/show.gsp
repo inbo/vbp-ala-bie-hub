@@ -482,7 +482,8 @@
         defaultZoomLevel: ${grailsApplication.config.defaultZoomLevel},
         mapAttribution: "${raw(grailsApplication.config.skin.orgNameLong)}",
         defaultMapVectorTileUrl: "${defaultMapVectorTileUrl}",
-        defaultMapUrl: "${defaultMapUrl}",
+        // map.default.darkUrl: optional raster tiles for a page in dark mode (data-bs-theme="dark" on the html element)
+        defaultMapUrl: document.documentElement.getAttribute('data-bs-theme') === 'dark' && "${grailsApplication.config.getProperty('map.default.darkUrl', String) ?: ''}" || "${defaultMapUrl}",
         defaultMapAttr: "${raw(grailsApplication.config.map.default.attr)}",
         defaultMapDomain: "${grailsApplication.config.map.default.domain}",
         defaultMapId: "${grailsApplication.config.map.default.id}",
