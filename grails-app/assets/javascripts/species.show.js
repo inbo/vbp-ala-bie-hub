@@ -753,10 +753,54 @@ function loadPluginTab(speciesList, tabMetadata) {
 
   if (contentFilePath) {
     loadPluginTabContent(contentFilePath, tabMetadata, ecopediaCommonName, ecopediaNodeType);
+  } else if (tabMetadata.contentType === "report") {
+    console.error("Missing plugin report URL", { tab: tabMetadata.tab });
+    $("#" + tabMetadata.tab).text(jQuery.i18n.prop("label.plugintab.report.invalid"));
   }
 }
 
 function loadPluginTabContent(contentFilePath, tabMetadata, ecopediaCommonName, ecopediaNodeType) {
+  if (tabMetadata.contentType === "report") {
+    var $content = $("#" + tabMetadata.tab);
+    try {
+      if (new URL(contentFilePath).protocol !== "https:") {
+        throw new Error("Report URL must use HTTPS");
+      }
+    } catch (error) {
+      console.error("Invalid plugin report URL", error);
+      $content.text(jQuery.i18n.prop("label.plugintab.report.invalid"));
+      return;
+    }
+    var $link = $("<a>", {
+      href: contentFilePath,
+      target: "_blank",
+      rel: "noopener noreferrer",
+      text: jQuery.i18n.prop("label.plugintab." + tabMetadata.tab + ".source"),
+    });
+    var $frame = $("<iframe>", {
+      title: jQuery.i18n.prop("label.plugintab." + tabMetadata.tab),
+      sandbox: "allow-scripts allow-popups allow-popups-to-escape-sandbox",
+      css: { width: "100%", height: "1000px", border: 0 },
+    });
+    var $source = $("<p>").append($link);
+    if (tabMetadata.licenseUrl && tabMetadata.licenseLabel) {
+      var $license = $("<a>", {
+        href: tabMetadata.licenseUrl,
+        target: "_blank",
+        rel: "noopener noreferrer",
+        text: tabMetadata.licenseLabel,
+      });
+      $source.append(" (", $license, ")");
+    }
+    $content.append($source, $frame);
+    $("a[href='#" + tabMetadata.tab + "']").one("shown.bs.tab", function() {
+      $frame.attr("src", SHOW_CONF.serverName + "/plugin-report?" + $.param({
+        tab: tabMetadata.tab,
+        url: contentFilePath,
+      }));
+    });
+    return;
+  }
   var url = SHOW_CONF.assetsUrl + "/" + contentFilePath;
   $.ajax({ url: url }).done(function(data) {
     renderPluginTabContent(data, tabMetadata, ecopediaCommonName, ecopediaNodeType);
