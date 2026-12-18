@@ -101,3 +101,12 @@ An example plugin tabs file can be found [here](src/test/resources/test-plugin-t
 tab: tab ID  (must be the same as in plugin-tabs.json)
 speciesList:  druid of the species list
 contentKey: 2nd column in the species list csv (it will be stored as kvp in the species list)
+
+For a Quarto report section, set `contentType` to `report` in the tab
+configuration and `pluginReports.<tab ID>.url` to the allowed report URL in
+the application configuration. The list's content field must contain that
+exact URL followed by a `#sec-...` section anchor. The report is restricted to
+`https://www.vlaanderen.be` and must include the Quarto Plotly dependencies.
+Add `label.plugintab.<tab ID>.source` for the source attribution; optional
+`licenseUrl` and `licenseLabel` tab properties link to the report's licence.
+The section is displayed in a sandboxed frame, with a link to the full report.

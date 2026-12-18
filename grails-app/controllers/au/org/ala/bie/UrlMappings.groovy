@@ -21,6 +21,7 @@ class UrlMappings {
         // Redirects for BIE web services URLs
         "/geo"(controller: "species", action: "geoSearch")
         "/plugin-tabs-config"(controller: "species", action: "pluginTabsConfig")
+        "/plugin-report"(controller: "species", action: "pluginReport")
 //        "/species"(view:"/species/index")
         "/species/$guid**"(controller: "species", action: "show")
         "/search"(controller: "species", action: "search")

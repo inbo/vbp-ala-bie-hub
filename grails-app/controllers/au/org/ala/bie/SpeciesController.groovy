@@ -34,6 +34,7 @@ class SpeciesController implements GrailsConfigurationAware {
     def utilityService
     def biocacheService
     def authService
+    def pluginReportService
 
     /** Pull selected categories into a separate section */
     boolean pull
@@ -214,6 +215,30 @@ class SpeciesController implements GrailsConfigurationAware {
             render pluginTabsConfig as JSON
         } else {
             render Collections.emptyList() as JSON
+        }
+    }
+
+    def pluginReport() {
+        String tab = params.tab
+        if (!tab || !(tab ==~ /[a-z0-9-]+/)) {
+            render status: 400, text: 'Invalid report tab'
+            return
+        }
+        String allowedUrl = grailsApplication.config.getProperty("pluginReports.${tab}.url", String)
+        try {
+            String html = pluginReportService.renderSection(allowedUrl, params.url)
+            response.setHeader('Cache-Control', 'public, max-age=3600')
+            response.setHeader('Content-Security-Policy', "default-src 'none'; script-src https://www.vlaanderen.be 'unsafe-inline' 'unsafe-eval'; style-src https://www.vlaanderen.be 'unsafe-inline'; img-src https://www.vlaanderen.be data:; font-src https://www.vlaanderen.be data:; connect-src https://www.vlaanderen.be; sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox")
+            render contentType: 'text/html', encoding: 'UTF-8', text: html
+        } catch (IllegalArgumentException e) {
+            log.warn("Invalid plugin report request: ${e.message}")
+            render status: 400, text: 'Invalid report URL or section'
+        } catch (NoSuchElementException e) {
+            log.warn("Plugin report section not found: ${e.message}")
+            render status: 404, text: 'Report section not found'
+        } catch (IOException e) {
+            log.error("Failed to load plugin report for ${tab}", e)
+            render status: 502, text: 'Report unavailable'
         }
     }
 
