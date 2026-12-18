@@ -85,6 +85,18 @@ configurations {
 }
 
 dependencies {
+    constraints {
+        // gbif-common 0.37 (via ala-name-matching-model / name-parser / dwca-io) shades jackson-databind 2.8.7,
+        // which trivy reports with ~20 CRITICAL polymorphic deserialization CVEs. 0.60 is the last Java 8 build
+        // and keeps the classes and method signatures these libraries use (org.gbif.utils.*).
+        implementation("org.gbif:gbif-common:0.60") {
+            because "gbif-common 0.37 contains a shaded jackson-databind 2.8.7"
+        }
+        // gbif-common 0.60 no longer brings commons-beanutils 1.9.2; without this it falls back to 1.8.x (json-lib, ...).
+        implementation("commons-beanutils:commons-beanutils:1.11.0") {
+            because "CVE-2014-0114, CVE-2019-10086, CVE-2025-48734"
+        }
+    }
     developmentOnly("org.springframework.boot:spring-boot-devtools")
     implementation  "org.springframework.boot:spring-boot-starter-logging"
     implementation  "org.springframework.boot:spring-boot-autoconfigure"
